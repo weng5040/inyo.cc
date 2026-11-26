@@ -8,6 +8,12 @@
 #   3. 只有存在可用更新时才执行 `up -d --remove-orphans`，否则直接跳过；
 #   4. 输出详细日志 + 末尾「更新汇总」（哪个项目更新了、从什么版本到什么版本）。
 #
+# v3.3.0（US-006）：pull 遇到「确定性失败」——denied / manifest unknown / not found /
+#   unauthorized / pull access denied / invalid reference format / no such image /
+#   repository does not exist——不再重试（重试无意义，只会把一轮拖到 45 分钟）；
+#   单项目 pull/up 失败默认不再把整轮判成 exit=1（只计入 failed 与 FAIL 名单）；
+#   仅当「全部项目都失败」时才判整轮失败；FAIL_ON_PROJECT_ERROR=true 可恢复旧行为。
+#
 # v3.3（US-003，暂未改 SCRIPT_VERSION，留给 US-005 统一提升）：新增「真实版本探测」——
 #   按项目白名单对运行中容器执行只读版本命令（如 magpie --version → magpie v0.1.3071），
 #   取不到再回退 OCI 标签 / 构建时间 / 短 ID；旧版本在 up -d 前取、新版本在重建后
@@ -54,6 +60,7 @@
 #   LOG_FILE(/var/log/compose-auto-update.log)   LOCK_FILE(/var/lock/compose-auto-update.lock)
 #   PRUNE_IMAGES(true) 仅在本轮确有更新时才清理悬空镜像
 #   MAX_RETRY(3)  RETRY_DELAYS("10 30 60")  PULL_TIMEOUT(900)  UP_TIMEOUT(900)
+#   FAIL_ON_PROJECT_ERROR(false) 单项目 pull/up 失败时是否让整轮 exit=1
 #   DRY_RUN(false)
 #   INCLUDE_PROJECTS(空=全部)  EXCLUDE_PROJECTS(空)
 #   VERSION_PROBE_ENABLE(true)  VERSION_PROBE_TIMEOUT(5)
@@ -77,6 +84,7 @@ RETRY_DELAYS="${RETRY_DELAYS:-10 30 60}"
 PULL_TIMEOUT="${PULL_TIMEOUT:-900}"
 UP_TIMEOUT="${UP_TIMEOUT:-900}"
 DRY_RUN="${DRY_RUN:-false}"
+FAIL_ON_PROJECT_ERROR="${FAIL_ON_PROJECT_ERROR:-false}"
 INCLUDE_PROJECTS="${INCLUDE_PROJECTS:-}"
 EXCLUDE_PROJECTS="${EXCLUDE_PROJECTS:-}"
 # 真实版本探测（v3.3 特性）：按项目只读探测运行中容器的真实版本，
@@ -86,7 +94,7 @@ VERSION_PROBE_TIMEOUT="${VERSION_PROBE_TIMEOUT:-5}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" >/dev/null 2>&1 && pwd || printf '.')"
 VERSION_PROBE_FILE="${VERSION_PROBE_FILE:-${SCRIPT_DIR}/docker-compose-up.version-probes}"
 
-SCRIPT_VERSION="3.2.0"
+SCRIPT_VERSION="3.3.0"
 RUN_ID="$(date '+%Y%m%dT%H%M%S')-$$"
 RUN_START_AT="$(date '+%F %T')"
 RUN_START_EPOCH="$(date +%s)"
@@ -119,6 +127,7 @@ norm_int() {
 }
 DRY_RUN="$(norm_bool "$DRY_RUN")"
 PRUNE_IMAGES="$(norm_bool "$PRUNE_IMAGES")"
+FAIL_ON_PROJECT_ERROR="$(norm_bool "$FAIL_ON_PROJECT_ERROR")"
 MAX_RETRY="$(norm_int "$MAX_RETRY" 3)"
 PULL_TIMEOUT="$(norm_int "$PULL_TIMEOUT" 900)"
 UP_TIMEOUT="$(norm_int "$UP_TIMEOUT" 900)"
@@ -539,6 +548,11 @@ pull_project() {
     [ -s "$out" ] && { log INFO "pull 输出 (第 ${attempt} 次):"; log_block INFO "  " "$out"; }
     if [ "$prc" -eq 0 ]; then ok=true; log INFO "pull 成功"; break; fi
     log WARN "pull 失败 (rc=${prc})"
+    # 确定性失败（无权限 / 镜像不存在 / 引用非法）重试无意义，直接放弃本项目
+    if [ -s "$out" ] && grep -qiE 'denied|manifest unknown|not found|unauthorized|pull access denied|invalid reference format|no such image|repository does not exist' "$out"; then
+      log WARN "pull 失败属确定性错误（无权限 / 镜像不存在 / 引用非法），不再重试"
+      break
+    fi
     if [ "$attempt" -lt "$MAX_RETRY" ]; then
       delay="${delays[$((attempt - 1))]:-60}"
       log INFO "等待 ${delay}s 后重试..."
@@ -703,7 +717,8 @@ main() {
     if ! pull_project "$idx" "$p" "$wd" "${args[@]}"; then
       log INFO "决策=FAIL_PULL | pull 连续 ${P_PULL_ATTEMPTS} 次失败，跳过更新"
       log ERROR "pull 连续 ${P_PULL_ATTEMPTS} 次失败，跳过更新"
-      FAIL_NAMES+=("$p"); COUNT_FAIL=$((COUNT_FAIL + 1)); FINAL_RC=1
+      FAIL_NAMES+=("$p"); COUNT_FAIL=$((COUNT_FAIL + 1))
+      if [ "$FAIL_ON_PROJECT_ERROR" = true ]; then FINAL_RC=1; fi
       log INFO "---------- 项目 ${idx}/${n} 结束 decision=FAIL_PULL ----------"
       continue
     fi
@@ -800,7 +815,8 @@ main() {
     if [ "$up_rc" -ne 0 ]; then
       log INFO "决策=FAIL_UP | compose up -d 执行失败 (rc=${up_rc})"
       log ERROR "compose up -d 执行失败 (rc=${up_rc})"
-      FAIL_NAMES+=("$p"); COUNT_FAIL=$((COUNT_FAIL + 1)); FINAL_RC=1
+      FAIL_NAMES+=("$p"); COUNT_FAIL=$((COUNT_FAIL + 1))
+      if [ "$FAIL_ON_PROJECT_ERROR" = true ]; then FINAL_RC=1; fi
       log INFO "---------- 项目 ${idx}/${n} 结束 decision=FAIL_UP ----------"
       continue
     fi
@@ -867,6 +883,8 @@ main() {
     log INFO "跳过悬空镜像清理 (PRUNE_IMAGES=${PRUNE_IMAGES} 更新数=${COUNT_UPDATE} DRY_RUN=${DRY_RUN})"
   fi
 
+  # 兜底：所有被检查的项目都失败，说明是环境级问题，仍判整轮失败
+  if [ "$COUNT_TOTAL" -gt 0 ] && [ "$COUNT_FAIL" -ge "$COUNT_TOTAL" ]; then FINAL_RC=1; fi
   return "$FINAL_RC"
 }
 
