@@ -8,6 +8,10 @@
 #   3. 只有存在可用更新时才执行 `up -d --remove-orphans`，否则直接跳过；
 #   4. 输出详细日志 + 末尾「更新汇总」（哪个项目更新了、从什么版本到什么版本）。
 #
+# v3.3.2（US-008）：PATH 兜底——docker / docker-compose 可能装在 /usr/local/bin
+#   但不在 PATH 里（Synology DSM 的 SSH 会话就是如此），此时脚本会在 detect_compose
+#   阶段直接失败（checked=0 / failed=1）。现在启动时补一次显式探测。
+#
 # v3.3.1（US-007）：默认重试参数收敛为 MAX_RETRY=2 / RETRY_DELAYS="5 15" /
 #   PULL_TIMEOUT=180（原 3 / "10 30 60" / 900）；修复「tag@digest 引用」被误判为
 #   过时服务的问题——以前 map_get 对 *@sha256:* 直接返回 digest，与容器 .Image
@@ -102,7 +106,13 @@ VERSION_PROBE_TIMEOUT="${VERSION_PROBE_TIMEOUT:-5}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" >/dev/null 2>&1 && pwd || printf '.')"
 VERSION_PROBE_FILE="${VERSION_PROBE_FILE:-${SCRIPT_DIR}/docker-compose-up.version-probes}"
 
-SCRIPT_VERSION="3.3.1"
+# Docker 可能装在 /usr/local/bin 但不在 PATH（Synology DSM 的 SSH 会话常见）；
+# 补一次显式探测。cron 的 PATH 已含该目录，本段不会执行，不改变既有行为。
+if ! command -v docker >/dev/null 2>&1 && [ -x /usr/local/bin/docker ]; then
+  PATH="/usr/local/bin:$PATH"; export PATH
+fi
+
+SCRIPT_VERSION="3.3.2"
 RUN_ID="$(date '+%Y%m%dT%H%M%S')-$$"
 RUN_START_AT="$(date '+%F %T')"
 RUN_START_EPOCH="$(date +%s)"
