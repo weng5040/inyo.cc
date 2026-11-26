@@ -8,6 +8,12 @@
 #   3. 只有存在可用更新时才执行 `up -d --remove-orphans`，否则直接跳过；
 #   4. 输出详细日志 + 末尾「更新汇总」（哪个项目更新了、从什么版本到什么版本）。
 #
+# v3.3.1（US-007）：默认重试参数收敛为 MAX_RETRY=2 / RETRY_DELAYS="5 15" /
+#   PULL_TIMEOUT=180（原 3 / "10 30 60" / 900）；修复「tag@digest 引用」被误判为
+#   过时服务的问题——以前 map_get 对 *@sha256:* 直接返回 digest，与容器 .Image
+#   （本地镜像 ID）不同量纲，导致固定 digest 的服务（如 immich 的 postgres/valkey）
+#   每天误报 stale_services=2、空跑一次 up -d；现改为按引用解析本地镜像 ID 再比较。
+#
 # v3.3.0（US-006）：pull 遇到「确定性失败」——denied / manifest unknown / not found /
 #   unauthorized / pull access denied / invalid reference format / no such image /
 #   repository does not exist——不再重试（重试无意义，只会把一轮拖到 45 分钟）；
@@ -59,7 +65,9 @@
 # 可覆盖环境变量（括号为默认值）：
 #   LOG_FILE(/var/log/compose-auto-update.log)   LOCK_FILE(/var/lock/compose-auto-update.lock)
 #   PRUNE_IMAGES(true) 仅在本轮确有更新时才清理悬空镜像
-#   MAX_RETRY(3)  RETRY_DELAYS("10 30 60")  PULL_TIMEOUT(900)  UP_TIMEOUT(900)
+#   MAX_RETRY(2)  RETRY_DELAYS("5 15")  PULL_TIMEOUT(180)  UP_TIMEOUT(900)
+#     v3.3.1 起默认收敛：实测 pull 的 p90 约 128s，180s 足够；超 3 分钟的 pull
+#     基本是链路卡死，多次重试只会把一轮拖到 45 分钟。
 #   FAIL_ON_PROJECT_ERROR(false) 单项目 pull/up 失败时是否让整轮 exit=1
 #   DRY_RUN(false)
 #   INCLUDE_PROJECTS(空=全部)  EXCLUDE_PROJECTS(空)
@@ -79,9 +87,9 @@ set -Eeuo pipefail
 LOG_FILE="${LOG_FILE:-/var/log/compose-auto-update.log}"
 LOCK_FILE="${LOCK_FILE:-/var/lock/compose-auto-update.lock}"
 PRUNE_IMAGES="${PRUNE_IMAGES:-true}"
-MAX_RETRY="${MAX_RETRY:-3}"
-RETRY_DELAYS="${RETRY_DELAYS:-10 30 60}"
-PULL_TIMEOUT="${PULL_TIMEOUT:-900}"
+MAX_RETRY="${MAX_RETRY:-2}"
+RETRY_DELAYS="${RETRY_DELAYS:-5 15}"
+PULL_TIMEOUT="${PULL_TIMEOUT:-180}"
 UP_TIMEOUT="${UP_TIMEOUT:-900}"
 DRY_RUN="${DRY_RUN:-false}"
 FAIL_ON_PROJECT_ERROR="${FAIL_ON_PROJECT_ERROR:-false}"
@@ -94,7 +102,7 @@ VERSION_PROBE_TIMEOUT="${VERSION_PROBE_TIMEOUT:-5}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" >/dev/null 2>&1 && pwd || printf '.')"
 VERSION_PROBE_FILE="${VERSION_PROBE_FILE:-${SCRIPT_DIR}/docker-compose-up.version-probes}"
 
-SCRIPT_VERSION="3.3.0"
+SCRIPT_VERSION="3.3.1"
 RUN_ID="$(date '+%Y%m%dT%H%M%S')-$$"
 RUN_START_AT="$(date '+%F %T')"
 RUN_START_EPOCH="$(date +%s)"
@@ -128,8 +136,8 @@ norm_int() {
 DRY_RUN="$(norm_bool "$DRY_RUN")"
 PRUNE_IMAGES="$(norm_bool "$PRUNE_IMAGES")"
 FAIL_ON_PROJECT_ERROR="$(norm_bool "$FAIL_ON_PROJECT_ERROR")"
-MAX_RETRY="$(norm_int "$MAX_RETRY" 3)"
-PULL_TIMEOUT="$(norm_int "$PULL_TIMEOUT" 900)"
+MAX_RETRY="$(norm_int "$MAX_RETRY" 2)"
+PULL_TIMEOUT="$(norm_int "$PULL_TIMEOUT" 180)"
 UP_TIMEOUT="$(norm_int "$UP_TIMEOUT" 900)"
 VERSION_PROBE_ENABLE="$(norm_bool "$VERSION_PROBE_ENABLE")"
 VERSION_PROBE_TIMEOUT="$(norm_int "$VERSION_PROBE_TIMEOUT" 5)"
@@ -286,12 +294,14 @@ load_project_map() {
   [ -f "$reffile" ] || return 0
   mapfile -t refs < "$reffile"
 
-  # sha256: 与 name@sha256: 由 map_get 直接短路，无需进批量查询
+  # 纯 sha256: 镜像 ID 由 map_get 直接短路；name@sha256: 需进批量查询解析为本地 ID
   for ref in "${refs[@]}"; do
     [ -n "$ref" ] || continue
     nref="$(norm_ref "$ref")"
+    # 纯镜像 ID（sha256:...）无法再解析，跳过；带 digest 的引用必须进批量查询，
+    # 否则 map_get 只能拿到 digest，与容器 .Image（本地镜像 ID）不同量纲。
     case "$nref" in
-      sha256:*|*@sha256:*) continue ;;
+      sha256:*) continue ;;
     esac
     batch+=("$ref")
   done
@@ -329,8 +339,9 @@ map_get() {
   local which="$1" ref="$2" nref id=""
   nref="$(norm_ref "$ref")"
   case "$nref" in
+    # 纯镜像 ID 引用直接返回自身；带 digest 的引用不短路，
+    # 走下面按 ref 解析本地镜像 ID（与容器 .Image 同量纲）
     sha256:*)   printf '%s' "$nref"; return 0 ;;
-    *@sha256:*) printf '%s' "${nref##*@}"; return 0 ;;
   esac
   if [ "$which" = before ]; then id="${MAP_BEFORE["$nref"]:-}"; else id="${MAP_AFTER["$nref"]:-}"; fi
   if [ -z "$id" ]; then
