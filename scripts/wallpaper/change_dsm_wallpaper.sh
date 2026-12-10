@@ -73,7 +73,7 @@ if [ "$savepath" != "" ]; then
   echo "已保存到: $savepath"
   ls -lah "$savepath" | grep $date
   cd "$savepath"
-  chmod 777 $filename  # 设置文件权限为可读写
+  chmod 644 $filename  # 设置文件权限为可读写
 else
   echo "未设置保存路径，跳过复制."
 fi
