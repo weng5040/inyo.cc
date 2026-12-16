@@ -6,13 +6,45 @@ lang="zh-CN"
 # 如需收集保存壁纸,请去掉下面注释,设置保存文件夹路径
 # 在FileStation里面右键文件夹属性可以看到路径
 # 定义保存路径，如果用户希望收集并保存下载的壁纸。
-savepath="/vol1/1000/Images/BingWallpaper"
+savepath="/vol1/1000/Image/BingWallpaper"
 
-# 设置FNOS壁纸路径变量
-wallpaper_path="/usr/trim/var/trim_sac/wallpaper/1000/204b94e3-62b9-4a36-aad3-7942a00c16fa.jpg"
+# ==== 登录页背景（可选）====
+# fnOS 登录页背景固定引用 /usr/trim/www/static/bg/wallpaper-1.webp，
+# 但该文件受系统保护：直接覆盖会在 1 秒内被自动还原。
+# 可行做法是用 bind mount 把一个自备的 webp 盖上去（重启后失效，本脚本每天重跑即可恢复）。
+# 设为 "yes" 启用；设为 "no" 跳过。
+login_bg="yes"
+# 登录页背景图存放位置（持久化，不放 /tmp）
+login_bg_dir="/vol1/1000/Image/BingWallpaper"
+login_bg_src="$login_bg_dir/login-bg.webp"
+login_bg_target="/usr/trim/www/static/bg/wallpaper-1.webp"
 
-# 设置缓存壁纸路径变量
-thumb_wallpaper_path="/usr/trim/var/trim_sac/wallpaper/1000/thumb-204b94e3-62b9-4a36-aad3-7942a00c16fa.jpg"
+# ==== fnOS 壁纸路径（动态解析）====
+# 说明：fnOS 的「静态自定义壁纸」在 trim_sac.wallpaper 表里，url 形如
+#   /sac/desktop/v1/bgImg/<uuid>.jpg  →  实际文件 /usr/trim/var/trim_sac/wallpaper/<uid>/<uuid>.jpg
+# 这里自动查出 user_id=1000 当前选中的静态壁纸（single_photo_wp_id），取其 uuid，
+# 覆盖同名文件即可让桌面壁纸变成新图（DB 不用改）。
+WP_UID="${WP_UID:-1000}"
+WP_DIR="/usr/trim/var/trim_sac/wallpaper/$WP_UID"
+
+_uuid=$(psql -U postgres -d trim_sac -Atc \
+  "select regexp_replace(w.url, '^.*/bgImg/(thumb-)?([0-9a-f-]+)\\.jpg$', '\\2') \
+     from user_preference p join wallpaper w on w.id = p.single_photo_wp_id \
+    where p.user_id = $WP_UID limit 1" 2>/dev/null | tr -d '[:space:]')
+
+if [ -z "$_uuid" ]; then
+  echo "[!] 未找到 user_id=$WP_UID 的静态壁纸（请先在 WebUI 选一张自定义静态壁纸）"
+  exit 1
+fi
+
+wallpaper_path="$WP_DIR/$_uuid.jpg"
+thumb_wallpaper_path="$WP_DIR/thumb-$_uuid.jpg"
+echo "[x] 当前壁纸 uuid=$_uuid"
+
+if [ ! -f "$wallpaper_path" ]; then
+  echo "[!] 壁纸文件不存在: $wallpaper_path"
+  exit 1
+fi
 
 # 提示正在收集信息
 echo "[x] 正在收集信息..."
@@ -82,16 +114,64 @@ fi
 # 提示正在将图片复制到FNOS路径
 echo "[x] 正在复制JPG壁纸到FNOS路径..."
 
-# 使用 wallpaper_path 变量复制高清壁纸
-sudo cp -f /tmp/$filename "$wallpaper_path"
-sudo cp -f $thumb_tmpfile "$thumb_wallpaper_path"
+# 先备份当前壁纸（保留一份，便于回滚）
+TS=$(date +%Y%m%d-%H%M%S)
+cp -f "$wallpaper_path"       "$wallpaper_path.bak-$TS" 2>/dev/null || true
+cp -f "$thumb_wallpaper_path" "$thumb_wallpaper_path.bak-$TS" 2>/dev/null || true
+
+# 覆盖大图（原子替换：先写同目录临时文件再 mv）
+cp -f "$tmpfile" "$wallpaper_path.new.jpg" && mv -f "$wallpaper_path.new.jpg" "$wallpaper_path"
+
+# 生成缩略图（fnOS 用 500 宽；ffmpeg 可用则用它，否则退化为拷贝大图）
+if command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -hide_banner -loglevel error -y -i "$wallpaper_path" -vf "scale=500:-1" -q:v 5 "$thumb_wallpaper_path.new.jpg" \
+    && mv -f "$thumb_wallpaper_path.new.jpg" "$thumb_wallpaper_path" \
+    && echo "[x] 缩略图已重新生成"
+else
+  cp -f "$tmpfile" "$thumb_wallpaper_path"
+  echo "[x] 无 ffmpeg，缩略图直接拷贝大图"
+fi
+
+chmod 644 "$wallpaper_path" 2>/dev/null || true
+chmod 600 "$thumb_wallpaper_path" 2>/dev/null || true
+
+# ==== 更新登录页背景（bind mount 绕过系统保护）====
+if [ "$login_bg" = "yes" ] && command -v ffmpeg >/dev/null 2>&1; then
+  echo "[x] 正在更新登录页背景..."
+  mkdir -p "$login_bg_dir"
+  # 转成 webp（质量 85，和系统原图同格式）
+  if ffmpeg -hide_banner -loglevel error -y -i "$tmpfile" -c:v libwebp -quality 85 "$login_bg_src.new.webp" 2>/dev/null; then
+    mv -f "$login_bg_src.new.webp" "$login_bg_src"
+    # 已挂载则先卸载，再重新挂载新图
+    if mountpoint -q "$login_bg_target" 2>/dev/null; then
+      umount "$login_bg_target" 2>/dev/null || true
+    fi
+    if mount --bind "$login_bg_src" "$login_bg_target" 2>/dev/null; then
+      echo "[x] 登录页背景已挂载: $login_bg_src -> $login_bg_target"
+    else
+      echo "[!] 登录页背景 bind mount 失败（需 root 权限）"
+    fi
+  else
+    echo "[!] 登录页背景 webp 转换失败"
+  fi
+fi
 
 # 提示正在清理临时文件
 echo "[x] 清理临时文件..."
 
 # 删除下载的临时文件
-sudo rm -f /tmp/bing_*.jpg
-sudo rm -f /tmp/thumb-bing_*.jpg
+rm -f /tmp/bing_*.jpg
+rm -f /tmp/thumb-bing_*.jpg
 
 # 提示操作完成
 echo "[x] 完成！你的壁纸已更新。"
+
+echo "--- 结果自检 ---"
+echo "壁纸: $wallpaper_path"
+ls -l "$wallpaper_path" "$thumb_wallpaper_path" 2>/dev/null
+echo "缩略图尺寸: $(file "$thumb_wallpaper_path" 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | head -1)"
+if [ "$login_bg" = "yes" ]; then
+  echo "登录页背景: $login_bg_target"
+  echo "  挂载状态: $(mountpoint -q "$login_bg_target" && echo mounted || echo NOT-mounted)"
+  ls -l "$login_bg_src" 2>/dev/null
+fi
