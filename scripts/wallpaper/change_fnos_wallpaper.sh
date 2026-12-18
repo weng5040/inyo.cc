@@ -114,10 +114,12 @@ fi
 # 提示正在将图片复制到FNOS路径
 echo "[x] 正在复制JPG壁纸到FNOS路径..."
 
-# 先备份当前壁纸（保留一份，便于回滚）
-TS=$(date +%Y%m%d-%H%M%S)
-cp -f "$wallpaper_path"       "$wallpaper_path.bak-$TS" 2>/dev/null || true
-cp -f "$thumb_wallpaper_path" "$thumb_wallpaper_path.bak-$TS" 2>/dev/null || true
+# 先备份当前壁纸到存档目录（固定文件名，每次覆盖 → 只保留上一张，不累积）
+# 不写入 fnOS 系统壁纸目录（/usr/trim/var/trim_sac/wallpaper/<uid>/）
+if [ "$savepath" != "" ]; then
+  mkdir -p "$savepath"
+  cp -f "$wallpaper_path" "$savepath/prev_wallpaper.jpg" 2>/dev/null || true
+fi
 
 # 覆盖大图（原子替换：先写同目录临时文件再 mv）
 cp -f "$tmpfile" "$wallpaper_path.new.jpg" && mv -f "$wallpaper_path.new.jpg" "$wallpaper_path"
