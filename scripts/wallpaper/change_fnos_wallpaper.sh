@@ -126,7 +126,7 @@ cp -f "$tmpfile" "$wallpaper_path.new.jpg" && mv -f "$wallpaper_path.new.jpg" "$
 
 # 生成缩略图（fnOS 用 500 宽；ffmpeg 可用则用它，否则退化为拷贝大图）
 if command -v ffmpeg >/dev/null 2>&1; then
-  ffmpeg -hide_banner -loglevel error -y -i "$wallpaper_path" -vf "scale=500:-1" -q:v 5 "$thumb_wallpaper_path.new.jpg" \
+  ffmpeg -nostdin -hide_banner -loglevel error -y -i "$wallpaper_path" -vf "scale=500:-1" -q:v 5 "$thumb_wallpaper_path.new.jpg" \
     && mv -f "$thumb_wallpaper_path.new.jpg" "$thumb_wallpaper_path" \
     && echo "[x] 缩略图已重新生成"
 else
@@ -142,7 +142,7 @@ if [ "$login_bg" = "yes" ] && command -v ffmpeg >/dev/null 2>&1; then
   echo "[x] 正在更新登录页背景..."
   mkdir -p "$login_bg_dir"
   # 转成 webp（质量 85，和系统原图同格式）
-  if ffmpeg -hide_banner -loglevel error -y -i "$tmpfile" -c:v libwebp -quality 85 "$login_bg_src.new.webp" 2>/dev/null; then
+  if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$tmpfile" -c:v libwebp -quality 85 "$login_bg_src.new.webp" 2>/dev/null; then
     mv -f "$login_bg_src.new.webp" "$login_bg_src"
     # 已挂载则先卸载，再重新挂载新图
     if mountpoint -q "$login_bg_target" 2>/dev/null; then
