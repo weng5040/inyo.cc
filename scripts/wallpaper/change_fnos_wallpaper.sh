@@ -28,7 +28,7 @@ WP_UID="${WP_UID:-1000}"
 WP_DIR="/usr/trim/var/trim_sac/wallpaper/$WP_UID"
 
 _uuid=$(psql -U postgres -d trim_sac -Atc \
-  "select regexp_replace(w.url, '^.*/bgImg/(thumb-)?([0-9a-f-]+)\\.jpg$', '\\2') \
+  "select regexp_replace(w.url, '^.*/bgImg/(thumb-)?([0-9a-f-]+)\\.jpg.*$', '\\2') \
      from user_preference p join wallpaper w on w.id = p.single_photo_wp_id \
     where p.user_id = $WP_UID limit 1" 2>/dev/null | tr -d '[:space:]')
 
@@ -133,6 +133,17 @@ fi
 
 chmod 644 "$wallpaper_path" 2>/dev/null || true
 chmod 600 "$thumb_wallpaper_path" 2>/dev/null || true
+
+# 打破浏览器缓存：URL 加版本参数（否则同一 URL 服务端回 304，浏览器一直显示旧图）
+if command -v psql >/dev/null 2>&1; then
+  WP_VER=$(date +%Y%m%d%H%M)
+  psql -U postgres -d trim_sac -Atc \
+    "update wallpaper set \
+       url = regexp_replace(url, '\\?.*$', '') || '?v=$WP_VER', \
+       thumbnail_url = regexp_replace(coalesce(thumbnail_url, ''), '\\?.*$', '') || '?v=$WP_VER' \
+     where id = (select single_photo_wp_id from user_preference where user_id = $WP_UID limit 1)" \
+    >/dev/null 2>&1 && echo "[x] 壁纸 URL 已加版本参数 v=$WP_VER（破缓存）"
+fi
 
 # ==== 更新登录页背景（bind mount 绕过系统保护）====
 if [ "$login_bg" = "yes" ] && command -v ffmpeg >/dev/null 2>&1; then
