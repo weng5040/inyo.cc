@@ -14,8 +14,8 @@ savepath="/vol1/1000/Image/BingWallpaper"
 # 可行做法是用 bind mount 把一个自备的 webp 盖上去（重启后失效，本脚本每天重跑即可恢复）。
 # 设为 "yes" 启用；设为 "no" 跳过。
 login_bg="yes"
-# 登录页背景图存放位置（持久化，不放 /tmp）
-login_bg_dir="/vol1/1000/Image/BingWallpaper"
+# 登录页背景只是当天壁纸的 webp 副本，放运行时目录即可，不做存档（不进 BingWallpaper 存档目录）
+login_bg_dir="/var/lib/fnos-wallpaper"
 login_bg_src="$login_bg_dir/login-bg.webp"
 login_bg_target="/usr/trim/www/static/bg/wallpaper-1.webp"
 
