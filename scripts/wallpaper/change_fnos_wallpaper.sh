@@ -11,7 +11,8 @@ savepath="/vol1/1000/Image/BingWallpaper"
 # ==== 登录页背景（可选）====
 # fnOS 登录页背景固定引用 /usr/trim/www/static/bg/wallpaper-1.webp，
 # 但该文件受系统保护：直接覆盖会在 1 秒内被自动还原。
-# 可行做法是用 bind mount 把一个自备的 webp 盖上去（重启后失效，本脚本每天重跑即可恢复）。
+# 可行做法是用只读 bind mount 把一个自备的 webp 盖上去（重启后失效，本脚本每天重跑即可恢复）。
+# 只读挂载用于防止 fnOS 刷新 /usr/trim/www 静态资源时，写入穿透覆盖 login-bg.webp 源文件。
 # 设为 "yes" 启用；设为 "no" 跳过。
 login_bg="yes"
 # 登录页背景只是当天壁纸的 webp 副本，放运行时目录即可，不做存档（不进 BingWallpaper 存档目录）
@@ -157,7 +158,12 @@ if [ "$login_bg" = "yes" ] && command -v ffmpeg >/dev/null 2>&1; then
       umount "$login_bg_target" 2>/dev/null || true
     fi
     if mount --bind "$login_bg_src" "$login_bg_target" 2>/dev/null; then
-      echo "[x] 登录页背景已挂载: $login_bg_src -> $login_bg_target"
+      # 只读挂载：阻止 fnOS 刷新静态资源时通过挂载点覆盖源文件；源文件仍可直接更新
+      if mount -o remount,bind,ro "$login_bg_target" 2>/dev/null; then
+        echo "[x] 登录页背景已挂载并设为只读: $login_bg_src -> $login_bg_target"
+      else
+        echo "[!] 登录页背景已挂载，但设为只读失败"
+      fi
     else
       echo "[!] 登录页背景 bind mount 失败（需 root 权限）"
     fi
@@ -183,5 +189,6 @@ echo "缩略图尺寸: $(file "$thumb_wallpaper_path" 2>/dev/null | grep -oE '[0
 if [ "$login_bg" = "yes" ]; then
   echo "登录页背景: $login_bg_target"
   echo "  挂载状态: $(mountpoint -q "$login_bg_target" && echo mounted || echo NOT-mounted)"
+  echo "  挂载选项: $(findmnt -no OPTIONS --target "$login_bg_target" 2>/dev/null || true)"
   ls -l "$login_bg_src" 2>/dev/null
 fi
